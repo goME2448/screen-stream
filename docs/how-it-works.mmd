@@ -1,0 +1,19 @@
+%% Source of docs/how-it-works-light.svg and -dark.svg (the README shows those, not this:
+%% GitHub draws pan and zoom controls over a live diagram). Re-render with mermaid-cli:
+%%   npx @mermaid-js/mermaid-cli -i how-it-works.mmd -o how-it-works-light.svg -b transparent -c light.json
+%% with light.json {"theme":"default","flowchart":{"htmlLabels":false}}, and the same with "dark" for -dark.svg.
+flowchart LR
+  subgraph Mac
+    VD[Virtual display] --> SC[ScreenCaptureKit]
+    SC --> ENC[HEVC encoder<br/>+ exact tiles]
+    APP[Menu bar app]
+  end
+  subgraph PC
+    AG[Agent<br/>starts at sign-in]
+    PL[Player<br/>one per monitor]
+  end
+  AG -->|dials, lists monitors| APP
+  APP -->|open / close| AG
+  AG --> PL
+  ENC -->|video and tiles| PL
+  PL -->|mouse and keyboard| APP
