@@ -25,6 +25,18 @@ Built for a desk with a Mac laptop beside a PC and its monitors, with both machi
 - **PC** (`pc/`, C++): `macscreen.exe` is both the agent and the player. The agent runs at sign-in, dials the Mac and reports its monitors. When the Mac turns one on, the agent starts a player for it: a borderless window over that monitor that decodes on the GPU (FFmpeg with D3D11VA), draws the newest frame and sends input back.
 - **Wire protocol**: `common/proto.h`, carried over Tailscale.
 
+## Design decisions
+
+What each part is, what else was on the table, and what it costs. Timings were measured on an M4 Pro MacBook Pro streaming to an NVIDIA PC on the same home network.
+
+- **Virtual displays from a private API.** macOS gives apps no public way to create a display. The alternatives need hardware: an HDMI dummy plug or a DisplayLink adapter per monitor. `CGVirtualDisplay` is the private API that display tools such as BetterDisplay use. The cost: Apple could change or remove it in any macOS update, and the app would stop working until it caught up.
+- **Video for motion, exact pixels for everything else.** Every hardware encoder on Apple silicon stores color at a quarter of the resolution (4:2:0), which fringes text and dulls small colored marks. ProRes 4444 keeps full color but needs about 2,600 Mbps for a busy 4K screen at 60 fps. So changes go out as hardware HEVC, and once a 64×64 tile has held still for 100 ms its exact pixels follow, losslessly compressed, and the PC lays them over the video. Professional remote-desktop protocols such as PCoIP call this "build to lossless". Tiles are sent only while the socket has room, so a video frame never waits behind more than about 2 ms of them on gigabit.
+- **Latency over frame rate.** The encoder runs in low-latency mode, which releases each frame as soon as it's encoded: about 7 ms for 1080p and 15 ms for 3440×1440. Constant-quality mode looked about as sharp but held around two frames before releasing one: 19 ms on a busy screen, 106 ms on one that rarely changes. One hardware encoder serves every screen, and three busy screens ask more of it than it can do, so each screen keeps at most one frame in the encoder and only its newest frame waiting. Under full load each screen drops to about 22 fps at 30 ms instead of queuing up to 104 ms. The PC decodes on the GPU and shows each frame as soon as it's decoded, without waiting for the monitor's next refresh.
+- **TCP, one connection per screen.** Each screen's video, tiles and returning input share one TCP connection, and each PC monitor gets its own player process, so one failing leaves the others running. TCP keeps the protocol small, with no retransmission or reordering to write. The cost: a lost packet holds up everything behind it until it's resent. That's rare on a wired or strong Wi-Fi link; game-streaming tools use UDP with forward error correction to avoid it, at considerably more complexity.
+- **The pointer is drawn into the video.** The Mac's own pointer is captured with the screen, so it always has the right shape (text beam, resize arrows) and stays in step with whatever it drags. The cost: it trails the hand by the whole round trip of capture, encode, network and decode, about two frames at 60 Hz (estimated from the stages above, not measured end to end). Drawing it on the PC, as Remote Desktop does, would make it instant but means sending the Mac's pointer shapes across.
+- **Authentication in the app, encryption from Tailscale.** Both sides prove they hold a shared pairing key before anything else is sent (see [Security](#security)). Encrypting the stream is left to Tailscale's WireGuard tunnel, which is why both machines need Tailscale; the app's own encryption would be what lets it run on a plain home network.
+- **Both halves build on the Mac, with no frameworks.** Objective-C on the Mac, C++ on the PC, and C headers both share (the wire protocol, the tile codec, the pairing handshake), about 4,200 lines in all. The Windows half is cross-compiled with mingw-w64, so one machine builds everything.
+
 ## Requirements
 
 - A Mac on macOS 14 or later. Developed on an M4 Pro MacBook Pro.
@@ -80,8 +92,8 @@ Then quit Screen Stream from its panel, open it again, and run the command its p
 
 ## Things to know
 
-- **`CGVirtualDisplay` is a private macOS API**, the one display tools such as BetterDisplay use. Apple could change or remove it in any macOS update.
-- **The Mac has one hardware video encoder, and every screen shares it.** One busy screen runs at 60 fps. Three busy screens at once (all of them scrolling or playing video) drop to roughly 22 fps each. Still screens cost almost nothing.
+- **A macOS update could break it**, since the virtual displays come from a private API (see [Design decisions](#design-decisions)).
+- **Every screen shares the Mac's one hardware video encoder.** One busy screen runs at 60 fps. Three busy screens at once (all of them scrolling or playing video) drop to roughly 22 fps each. Still screens cost almost nothing.
 - **NVIDIA PCs:** the player opts itself out of NVIDIA Image Scaling with a per-program driver profile, so the Mac's pixels aren't sharpened. NVIDIA's overlay may still take a player for a game and show its "Press Alt+Z" popup. To silence it, press Alt+Z, open Settings, then Notifications, and turn off "Open/close in-game overlay".
 - **Fixed for now:** 60 Hz on every screen (`kHz` in `mac/app.m`).
 
