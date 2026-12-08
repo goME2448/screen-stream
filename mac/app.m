@@ -25,7 +25,7 @@
 #import "screen.h"
 
 static const double kHz = 60;
-static const double kUi = 125;          // interface scale on every PC screen, in percent
+static const double kUiDefault = 125;   // a PC screen's interface size, in percent, until the panel changes it
 static const double kGraceSec = 15;
 // Monitors smaller than this aren't offered: small panels (a virtual display
 // driver's placeholder, a case's stats screen) aren't screens anyone works on.
@@ -35,6 +35,7 @@ static const double kMinPixels = 1280 * 720;
 // keyboard and mouse, and Tailscale ties each address to a device key.
 static NSString *const kPcAddressKey = @"pcAddress";
 static NSString *const kEdgeKey = @"edge";  // Edge (screen.h): the laptop edge that leads to the PC
+static NSString *const kUiKey = @"uiSizes";  // monitor serial (serialOf) -> its interface size in percent
 
 // The Mac's own tailnet address (100.64.0.0/10), or nil before Tailscale is up.
 // Listening only there keeps the ports off the LAN and the internet. Only a
@@ -87,6 +88,15 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   return h ? h : 1;
 }
 
+// a monitor's interface size: its saved choice if it is still one the panel offers
+static double uiOf(Monitor *m) {
+  NSString *k = [NSString stringWithFormat:@"%u", serialOf(m.name, m.rect)];
+  int ui = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiKey][k] intValue];
+  for (size_t i = 0; i < sizeof kUiChoices / sizeof *kUiChoices; i++)
+    if (ui == kUiChoices[i]) return ui;
+  return kUiDefault;
+}
+
 @interface App : NSObject <NSApplicationDelegate>
 @end
 
@@ -123,6 +133,7 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   panel = [Panel new];
   __weak App *ws = self;
   panel.onToggle = ^(Monitor *m) { [ws toggle:m]; };
+  panel.onUi = ^(Monitor *m, double ui) { [ws setUi:ui of:m]; };
   panel.onAll = ^(BOOL turnOn) { [ws all:turnOn]; };
   panel.onLogin = ^(BOOL enable) { [ws setLogin:enable]; };
   panel.onAllow = ^(NSString *pane) {
@@ -198,7 +209,10 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   bool pc = ctlFd >= 0;
   item.button.appearsDisabled = !pc;
   item.button.toolTip = !pc ? @"PC screens: waiting for the PC" : [NSString stringWithFormat:@"PC screens: %lu on", (unsigned long)on.count];
-  for (Monitor *m in monitors) m.on = on[keyOf(m.rect)] != nil;
+  for (Monitor *m in monitors) {
+    m.on = on[keyOf(m.rect)] != nil;
+    m.ui = uiOf(m);
+  }
   NSMutableArray *missing = [NSMutableArray array];
   if (!screenOk) [missing addObject:@{@"title" : @"Allow Screen Recording, then reopen…", @"pane" : @"Privacy_ScreenCapture"}];
   if (!inputOk) [missing addObject:@{@"title" : @"Allow Accessibility…", @"pane" : @"Privacy_Accessibility"}];
@@ -262,7 +276,7 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   if (w < 64 || h < 64 || w > 8192 || h > 8192 || (w & 1) || (h & 1)) { printf("can't stream a %dx%d monitor\n", w, h); return; }
   nextId = nextId % 65535 + 1;
   Screen *s = [Screen screenWithId:nextId width:w height:h name:[m.name stringByAppendingString:@" (PC)"]
-                            serial:serialOf(m.name, m.rect) hz:kHz ui:kUi testDir:NULL];
+                            serial:serialOf(m.name, m.rect) hz:kHz ui:uiOf(m) testDir:NULL];
   if (!s) return;
   s.pcRect = m.rect;
   __weak App *ws = self;
@@ -270,6 +284,19 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   on[keyOf(m.rect)] = s;
   [self arrangeSoon];
   [self sendOpen:s];
+  [self refresh];
+}
+
+// remembered per monitor; a screen that is on changes size in place
+- (void)setUi:(double)ui of:(Monitor *)m {
+  NSMutableDictionary *all = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+  all[[NSString stringWithFormat:@"%u", serialOf(m.name, m.rect)]] = @(ui);
+  [[NSUserDefaults standardUserDefaults] setObject:all forKey:kUiKey];
+  Screen *s = on[keyOf(m.rect)];
+  if (s) {
+    [s setUi:ui];
+    [self arrangeSoon];  // its size in points changed
+  }
   [self refresh];
 }
 

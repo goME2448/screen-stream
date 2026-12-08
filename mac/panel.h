@@ -6,10 +6,15 @@
 @property CGRect rect;  // Windows' layout, physical pixels
 @property NSString *name;
 @property BOOL on;
+@property double ui;  // interface size in percent, one of kUiChoices
 @end
+
+// the interface sizes the panel offers, as Windows does: 100% to 200%
+static const int kUiChoices[] = {100, 125, 150, 175, 200};
 
 @interface Panel : NSViewController
 @property(copy) void (^onToggle)(Monitor *m);
+@property(copy) void (^onUi)(Monitor *m, double ui);  // a monitor's right-click menu
 @property(copy) void (^onAll)(BOOL turnOn);
 @property(copy) void (^onLogin)(BOOL enable);
 @property(copy) void (^onAllow)(NSString *settingsPane);

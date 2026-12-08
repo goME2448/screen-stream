@@ -29,6 +29,7 @@ static const CGFloat kDisabledAlpha = 0.4;
 @property(nonatomic) NSArray<Monitor *> *monitors;
 @property(nonatomic) BOOL enabled;
 @property(copy) void (^onClick)(Monitor *m);
+@property(copy) void (^onUi)(Monitor *m, double ui);
 @end
 
 @implementation MonitorsView {
@@ -117,7 +118,8 @@ static const CGFloat kDisabledAlpha = 0.4;
   CGContextRestoreGState(cg);
 }
 
-// the monitor's name and size, centered; the size line goes first when space is short
+// the monitor's name, pixels and interface size, centered. Short of room the
+// interface size joins the pixels' line, and short of more that line goes.
 - (void)drawLabelFor:(Monitor *)m in:(NSRect)r {
   NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
   ps.alignment = NSTextAlignmentCenter;
@@ -130,13 +132,16 @@ static const CGFloat kDisabledAlpha = 0.4;
     NSParagraphStyleAttributeName : ps
   };
   NSString *size = [NSString stringWithFormat:@"%d × %d", (int)m.rect.size.width, (int)m.rect.size.height];
+  NSString *ui = [NSString stringWithFormat:@"%g%%", m.ui];
   CGFloat nh = ceil(nameFont().ascender - nameFont().descender + nameFont().leading);
   CGFloat sh = ceil(sizeFont().ascender - sizeFont().descender + sizeFont().leading);
   CGFloat w = r.size.width - 8;
-  bool both = r.size.height >= nh + sh + 10;
-  CGFloat top = r.origin.y + (r.size.height - (both ? nh + sh + 1 : nh)) / 2;
+  int lines = r.size.height >= nh + 2 * sh + 12 ? 3 : r.size.height >= nh + sh + 10 ? 2 : 1;
+  if (lines == 2) size = [NSString stringWithFormat:@"%@ · %@", size, ui];
+  CGFloat top = r.origin.y + (r.size.height - (nh + (lines - 1) * (sh + 1))) / 2;
   [m.name drawInRect:NSMakeRect(r.origin.x + 4, top, w, nh) withAttributes:na];
-  if (both) [size drawInRect:NSMakeRect(r.origin.x + 4, top + nh + 1, w, sh) withAttributes:sa];
+  if (lines > 1) [size drawInRect:NSMakeRect(r.origin.x + 4, top + nh + 1, w, sh) withAttributes:sa];
+  if (lines > 2) [ui drawInRect:NSMakeRect(r.origin.x + 4, top + nh + sh + 2, w, sh) withAttributes:sa];
 }
 
 - (NSInteger)indexAt:(NSPoint)p {
@@ -147,8 +152,36 @@ static const CGFloat kDisabledAlpha = 0.4;
 
 - (void)mouseDown:(NSEvent *)e {
   if (!_enabled) return;
+  if (e.modifierFlags & NSEventModifierFlagControl) {
+    NSMenu *menu = [self menuForEvent:e];
+    if (menu) [NSMenu popUpContextMenu:menu withEvent:e forView:self];
+    return;
+  }
   NSInteger i = [self indexAt:[self convertPoint:e.locationInWindow fromView:nil]];
   if (i >= 0 && _onClick) _onClick(_monitors[i]);
+}
+
+// right-click (or Control-click) a monitor: its interface size
+- (NSMenu *)menuForEvent:(NSEvent *)e {
+  if (!_enabled) return nil;
+  NSInteger i = [self indexAt:[self convertPoint:e.locationInWindow fromView:nil]];
+  if (i < 0) return nil;
+  Monitor *m = _monitors[i];
+  NSMenu *menu = [NSMenu new];
+  [menu addItem:[NSMenuItem sectionHeaderWithTitle:[NSString stringWithFormat:@"%@: interface size", m.name]]];
+  for (size_t k = 0; k < sizeof kUiChoices / sizeof *kUiChoices; k++) {
+    NSMenuItem *it = [menu addItemWithTitle:[NSString stringWithFormat:@"%d%%", kUiChoices[k]] action:@selector(uiChosen:)
+                              keyEquivalent:@""];
+    it.target = self;
+    it.tag = kUiChoices[k];
+    it.representedObject = m;
+    it.state = (int)m.ui == kUiChoices[k] ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+  return menu;
+}
+
+- (void)uiChosen:(NSMenuItem *)it {
+  if (_onUi) _onUi(it.representedObject, it.tag);
 }
 
 - (void)updateTrackingAreas {
@@ -171,8 +204,12 @@ static const CGFloat kDisabledAlpha = 0.4;
 }
 
 - (void)resetCursorRects {
+  [self removeAllToolTips];
   if (!_enabled) return;
-  for (Monitor *m in _monitors) [self addCursorRect:[self frameOf:m] cursor:[NSCursor pointingHandCursor]];
+  for (Monitor *m in _monitors) {
+    [self addCursorRect:[self frameOf:m] cursor:[NSCursor pointingHandCursor]];
+    [self addToolTipRect:[self frameOf:m] owner:@"Click to turn on or off. Right-click to change its interface size." userData:NULL];
+  }
 }
 @end
 
@@ -247,6 +284,7 @@ static NSStackView *row(NSArray<NSView *> *views) {
   diagram = [MonitorsView new];
   __weak Panel *ws = self;
   diagram.onClick = ^(Monitor *m) { if (ws.onToggle) ws.onToggle(m); };
+  diagram.onUi = ^(Monitor *m, double ui) { if (ws.onUi) ws.onUi(m, ui); };
 
   count = label(@"", smallFont(), [NSColor secondaryLabelColor]);
   [count setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -375,6 +413,7 @@ static Monitor *mon(int x, int y, int w, int h, NSString *name, BOOL on) {
   m.rect = CGRectMake(x, y, w, h);
   m.name = name;
   m.on = on;
+  m.ui = 125;
   return m;
 }
 

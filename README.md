@@ -8,8 +8,8 @@ Built for a desk with a Mac laptop beside a PC and its monitors, with both machi
 
 ## What it does
 
-- **One click per monitor.** The panel draws the PC's monitors to scale, as they sit on the desk. Click one to turn it on or off, or turn them all on at once.
-- **They behave like real Mac displays.** Each is a macOS virtual display at the monitor's full resolution, with a 125% interface scale. They sit in a row against whichever edge of the laptop's screen you pick in the panel (the top, to start), so a window dragged off that edge lands on the PC.
+- **One click per monitor.** The panel draws the PC's monitors to scale, as they sit on the desk. Click one to turn it on or off, or turn them all on at once. Right-click one to set its interface size, 100% to 200% as in Windows' display settings; a screen that's on resizes in place.
+- **They behave like real Mac displays.** Each is a macOS virtual display at the monitor's full resolution, at the interface size you picked for it (125% to start). They sit in a row against whichever edge of the laptop's screen you pick in the panel (the top, to start), so a window dragged off that edge lands on the PC.
 - **Sharp, not just fast.** Moving content arrives as hardware HEVC video. Once a 64×64 region has held still for 100 ms, its exact pixels follow and are laid over the video, so text and small colored marks end up bit-for-bit identical to the Mac's.
 - **Input goes both ways.** On a Mac screen, the PC's mouse and keyboard control the Mac. Touching the Mac's own trackpad or keyboard takes the pointer back.
 - **Windows stays in charge of its monitors otherwise.** Nothing turns on by itself. If the PC sleeps or drops off the network, its screens are held for 15 seconds, then turned off so no Mac window is stranded where nobody can see it.
@@ -83,7 +83,7 @@ Then quit Screen Stream from its panel, open it again, and run the command its p
 - **`CGVirtualDisplay` is a private macOS API**, the one display tools such as BetterDisplay use. Apple could change or remove it in any macOS update.
 - **The Mac has one hardware video encoder, and every screen shares it.** One busy screen runs at 60 fps. Three busy screens at once (all of them scrolling or playing video) drop to roughly 22 fps each. Still screens cost almost nothing.
 - **NVIDIA PCs:** the player opts itself out of NVIDIA Image Scaling with a per-program driver profile, so the Mac's pixels aren't sharpened. NVIDIA's overlay may still take a player for a game and show its "Press Alt+Z" popup. To silence it, press Alt+Z, open Settings, then Notifications, and turn off "Open/close in-game overlay".
-- **Fixed for now:** 60 Hz and a 125% interface scale on every screen (`kHz` and `kUi` in `mac/app.m`).
+- **Fixed for now:** 60 Hz on every screen (`kHz` in `mac/app.m`).
 
 ## Security
 

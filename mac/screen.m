@@ -397,16 +397,26 @@ static bool makeEncoder(Screen *s) {
   return true;
 }
 
+// The screen's one mode. With a ui scale the desktop is laid out at the
+// stream size / ui% in points and rendered at 2x that, so the display's pixel
+// buffer is bigger than the stream (or equal, at 200%) and capture shrinks it.
+static bool applyUi(Screen *s, double ui) {
+  unsigned LW = ui > 0 ? (unsigned)lround(s->W * 100.0 / ui) : (unsigned)s->W;
+  unsigned LH = ui > 0 ? (unsigned)lround(s->H * 100.0 / ui) : (unsigned)s->H;
+  CGVirtualDisplaySettings *vs = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
+  vs.hiDPI = ui > 0 ? 1 : 0;
+  vs.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:LW height:LH refreshRate:s->hz] ];
+  return [s->vd applySettings:vs];
+}
+
 static bool makeDisplay(Screen *s, NSString *name, uint32_t serial, double ui) {
   CGVirtualDisplayDescriptor *d = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
   [d setDispatchQueue:dispatch_get_main_queue()];
   d.name = name;
-  // With a ui scale the desktop is laid out at the stream size / ui% in points
-  // and rendered at 2x that, so the display's pixel buffer is bigger than the stream.
-  unsigned LW = ui > 0 ? (unsigned)lround(s->W * 100.0 / ui) : (unsigned)s->W;
-  unsigned LH = ui > 0 ? (unsigned)lround(s->H * 100.0 / ui) : (unsigned)s->H;
-  d.maxPixelsWide = ui > 0 ? LW * 2 : (unsigned)s->W;
-  d.maxPixelsHigh = ui > 0 ? LH * 2 : (unsigned)s->H;
+  // room for 100%, the most pixels any scale the panel offers needs, so a
+  // change of scale never needs a new display
+  d.maxPixelsWide = ui > 0 ? (unsigned)s->W * 2 : (unsigned)s->W;
+  d.maxPixelsHigh = ui > 0 ? (unsigned)s->H * 2 : (unsigned)s->H;
   d.sizeInMillimeters = CGSizeMake(s->W * 0.2325, s->H * 0.2325);  // ~110 ppi, like the real panels
   d.vendorID = 0x7454; d.productID = 0x2001; d.serialNum = serial;
   // sRGB primaries and white: the PC's monitors show sRGB. Left unset (as
@@ -421,10 +431,7 @@ static bool makeDisplay(Screen *s, NSString *name, uint32_t serial, double ui) {
     if (ss && !atomic_load(&ss->closing)) gone(ss, "macOS removed the virtual screen");
   };
   s->vd = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];
-  CGVirtualDisplaySettings *vs = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
-  vs.hiDPI = ui > 0 ? 1 : 0;
-  vs.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:LW height:LH refreshRate:s->hz] ];
-  if (!s->vd || ![s->vd applySettings:vs]) { printf("%s: macOS refused the virtual display\n", s->label.UTF8String); return false; }
+  if (!s->vd || !applyUi(s, ui)) { printf("%s: macOS refused the virtual display\n", s->label.UTF8String); return false; }
   s->display = s->vd.displayID;
   return true;
 }
@@ -529,6 +536,12 @@ static bool makeDisplay(Screen *s, NSString *name, uint32_t serial, double ui) {
   if ([info[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete) return;
   CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
   if (pb) frameArrived(self, pb);
+}
+
+- (void)setUi:(double)ui {
+  if (!vd || ui <= 0) return;  // test mode, or a screen made at plain 1x
+  if (!applyUi(self, ui)) printf("%s: macOS refused the %g%% size\n", label.UTF8String, ui);
+  else printf("%s: interface size now %g%%\n", label.UTF8String, ui);
 }
 
 - (void)stream:(SCStream *)st didStopWithError:(NSError *)e {

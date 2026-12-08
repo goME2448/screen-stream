@@ -6,7 +6,8 @@
 // Makes the virtual display (none in test mode: testDir set), its encoder and
 // its capture. name shows in System Settings; serial keeps one identity per PC
 // monitor across runs, so macOS remembers each one's settings. ui is the
-// interface scale in percent (0: plain 1x). Returns nil if macOS refuses.
+// interface scale in percent (0: plain 1x; otherwise at least 100). Returns
+// nil if macOS refuses.
 + (instancetype)screenWithId:(int)ident width:(int)w height:(int)h name:(NSString *)name serial:(uint32_t)serial
                           hz:(double)hz ui:(double)ui testDir:(const char *)testDir;
 - (int)ident;
@@ -14,6 +15,9 @@
 - (int)height;
 - (CGDirectDisplayID)display;
 - (NSString *)label;
+// A new interface scale (100 or more), live: macOS lays the screen out again
+// and capture keeps fitting it to the monitor. Main queue.
+- (void)setUi:(double)ui;
 // Tears everything down; the virtual display disappears once in-flight work
 // drains. Safe to call twice. Runs on the main queue.
 - (void)stop;
