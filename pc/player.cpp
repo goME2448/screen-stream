@@ -219,7 +219,18 @@ static void mouseButton(HWND h, int b, bool down, LPARAM l) {
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   int16_t x, y;
   switch (m) {
-    case WM_MOUSEMOVE: if (toStream(l, &x, &y)) sendIn(1, 0, 0, x, y); return 0;
+    case WM_MOUSEMOVE: {
+      // Windows also sends WM_MOUSEMOVE when nothing moved, e.g. when the
+      // z-order changes under a resting cursor, which the once-a-second
+      // re-raise below does on the monitor with the taskbar. Each one would
+      // pull the Mac's pointer back to the PC while someone uses the Mac's
+      // own trackpad (once a second, logged 12/09), so only real moves go.
+      static LPARAM last = -1;
+      if (l == last) return 0;
+      last = l;
+      if (toStream(l, &x, &y)) sendIn(1, 0, 0, x, y);
+      return 0;
+    }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: mouseButton(h, 0, true, l); return 0;
     case WM_LBUTTONUP: mouseButton(h, 0, false, l); return 0;
     case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: mouseButton(h, 1, true, l); return 0;
