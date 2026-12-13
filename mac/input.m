@@ -17,6 +17,10 @@
 // type into whatever window was last clicked, by either pointer, and typing
 // never moves the pointer (JT, 12/12). Our own events carry a tag (kMagic) so
 // the event tap can tell them from real hardware.
+//
+// The Dock: macOS moves it to whichever screen's bottom edge the pointer is
+// pushed against. To keep it on one screen, neither pointer may reach the last
+// row of any other screen's bottom edge (where nothing lies below it).
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -46,6 +50,7 @@ enum { OWNER_MAC = 0, OWNER_PC = 1 };
 static atomic_int gOwner = OWNER_MAC;
 static CGPoint gMacPos;  // where the Mac's pointer was when the PC took over
 static CFMachPortRef gTap;
+static _Atomic CGDirectDisplayID gDock;  // 0: the Dock follows the pointer
 
 // Windows set-1 scan code -> Mac virtual key code, -1 if unmapped
 static int macKey(uint16_t sc, bool ext) {
@@ -100,6 +105,20 @@ static void post(CGEventRef e) {
 static void releaseAll(void);
 static void releaseButtons(void);
 
+// Pulls p up off the bottom row of a screen the Dock must not move to.
+static bool keepOffBottom(CGPoint *p) {
+  CGDirectDisplayID dock = atomic_load(&gDock), d;
+  uint32_t n = 0;
+  if (!dock || CGGetDisplaysWithPoint(*p, 1, &d, &n) != kCGErrorSuccess || !n || d == dock) return false;
+  CGFloat bottom = CGRectGetMaxY(CGDisplayBounds(d));
+  if (p->y < bottom - 2) return false;
+  uint32_t below = 0;  // another screen underneath makes it a way through, not an edge
+  CGGetDisplaysWithPoint(CGPointMake(p->x, bottom + 0.5), 0, NULL, &below);
+  if (below) return false;
+  p->y = bottom - 2;
+  return true;
+}
+
 // both run on gInQ
 static void takeForPC(void) {
   if (atomic_load(&gOwner) == OWNER_PC) return;
@@ -129,6 +148,15 @@ static CGEventRef tapCB(CGEventTapProxy proxy, CGEventType t, CGEventRef e, void
     dispatch_async(gInQ, ^{ giveBackToMac(); });
     return NULL;
   }
+  if (t == kCGEventMouseMoved || t == kCGEventLeftMouseDragged || t == kCGEventRightMouseDragged ||
+      t == kCGEventOtherMouseDragged) {
+    CGPoint p = CGEventGetLocation(e);
+    if (keepOffBottom(&p)) {
+      CGEventSetLocation(e, p);
+      CGWarpMouseCursorPosition(p);
+      CGAssociateMouseAndMouseCursorPosition(true);  // no pause after the warp
+    }
+  }
   return e;
 }
 
@@ -145,6 +173,7 @@ static bool toGlobal(Target t, int16_t x, int16_t y, CGPoint *out) {
   uint32_t n = 0;
   CGGetDisplaysWithPoint(p, 0, NULL, &n);
   if (!n) p = CGPointMake(MIN(MAX(p.x, b.origin.x), CGRectGetMaxX(b) - 1), MIN(MAX(p.y, b.origin.y), CGRectGetMaxY(b) - 1));
+  keepOffBottom(&p);
   *out = p;
   return true;
 }
@@ -248,6 +277,50 @@ bool inputInit(void) {
     printf("input: NO hand-off (could not watch the Mac's own input)\n");
   }
   return gTap != NULL;
+}
+
+void inputSetDock(CGDirectDisplayID d) { atomic_store(&gDock, d); }
+
+// The Dock's own window spans the whole screen it is on.
+CGDirectDisplayID inputDockDisplay(void) {
+  CGDirectDisplayID found = 0;
+  CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+  int level = CGWindowLevelForKey(kCGDockWindowLevelKey);
+  for (CFIndex i = 0; list && i < CFArrayGetCount(list) && !found; i++) {
+    NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+    CGRect r;
+    if (![w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"Dock"] ||
+        [w[(__bridge NSString *)kCGWindowLayer] intValue] != level ||
+        !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r))
+      continue;
+    uint32_t n = 0;
+    CGGetDisplaysWithPoint(CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)), 1, &found, &n);
+    if (!n) found = 0;
+  }
+  if (list) CFRelease(list);
+  return found;
+}
+
+// A hand's push: down to the bottom edge, then on against it for half a
+// second, then the pointer goes back where it was.
+void inputMoveDock(CGDirectDisplayID d) {
+  dispatch_async(gInQ, ^{
+    CGRect b = CGDisplayBounds(d);
+    if (CGRectIsEmpty(b)) return;
+    CGEventRef here = CGEventCreate(NULL);
+    CGPoint back = CGEventGetLocation(here);
+    CFRelease(here);
+    CGFloat bottom = CGRectGetMaxY(b) - 1;
+    for (int i = 0; i < 60; i++) {
+      CGEventRef e = CGEventCreateMouseEvent(gSrc, kCGEventMouseMoved, CGPointMake(CGRectGetMidX(b), MIN(bottom, bottom - 20 + i * 2)),
+                                             kCGMouseButtonLeft);
+      CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, 4);
+      post(e);
+      usleep(10000);
+    }
+    CGWarpMouseCursorPosition(back);
+    CGAssociateMouseAndMouseCursorPosition(true);
+  });
 }
 
 void inputServe(int fd, CGDirectDisplayID display, int w, int h) {

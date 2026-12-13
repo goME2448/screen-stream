@@ -7,6 +7,7 @@
 @property NSString *name;
 @property BOOL on;
 @property double ui;  // interface size in percent, one of kUiChoices
+@property NSString *serial;  // stable across sessions, for settings kept per monitor
 @end
 
 // the interface sizes the panel offers, as Windows does: 100% to 200%
@@ -24,6 +25,9 @@ static const int kUiChoices[] = {100, 125, 150, 175, 200};
 // which laptop edge leads onto the PC screens: 0 left, 1 top, 2 right, 3 bottom
 @property(nonatomic) NSInteger edge;
 @property(copy) void (^onEdge)(NSInteger edge);
+// where the Dock stays: "laptop", a monitor's serial, or "any" (macOS's own way)
+@property(nonatomic, copy) NSString *dock;
+@property(copy) void (^onDock)(NSString *dock);
 // the command that sets the PC up, shown while it isn't connected; nil hides it
 @property(nonatomic, copy) NSString *pcCommand;
 // status: one short line ("Connected", "Waiting for the PC…"); enabled: the

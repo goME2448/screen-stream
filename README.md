@@ -12,6 +12,7 @@ Built for a desk with a Mac laptop beside a PC and its monitors, with both machi
 - **They behave like real Mac displays.** Each is a macOS virtual display at the monitor's full resolution, at the interface size you picked for it (125% to start). They sit in a row against whichever edge of the laptop's screen you pick in the panel (the top, to start), so a window dragged off that edge lands on the PC.
 - **Sharp, not just fast.** Moving content arrives as hardware HEVC video. Once a 64×64 region has held still for 100 ms, its exact pixels follow and are laid over the video, so text and small colored marks end up bit-for-bit identical to the Mac's.
 - **Input goes both ways.** On a Mac screen, the PC's mouse and keyboard control the Mac. Touching the Mac's own trackpad takes the pointer back. Either keyboard types into whichever window you last clicked, with either pointer.
+- **The Dock stays where you put it.** macOS moves the Dock to whichever screen's bottom edge the pointer is pushed against. Pick a screen for it in the panel (the laptop, to start) and the pointer is kept off the last row of every other screen's bottom edge, so the Dock stays put. Picking a new screen moves the Dock there; "Any screen" gives macOS its usual way back.
 - **Windows stays in charge of its monitors otherwise.** Nothing turns on by itself. If the PC sleeps or drops off the network, its screens are held for 15 seconds, then turned off so no Mac window is stranded where nobody can see it.
 
 ## How it works

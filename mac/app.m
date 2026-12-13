@@ -36,6 +36,7 @@ static const double kMinPixels = 1280 * 720;
 static NSString *const kPcAddressKey = @"pcAddress";
 static NSString *const kEdgeKey = @"edge";  // Edge (screen.h): the laptop edge that leads to the PC
 static NSString *const kUiKey = @"uiSizes";  // monitor serial (serialOf) -> its interface size in percent
+static NSString *const kDockKey = @"dock";   // where the Dock stays: "laptop", a monitor serial, or "any"
 
 // The Mac's own tailnet address (100.64.0.0/10), or nil before Tailscale is up.
 // Listening only there keeps the ports off the LAN and the internet. Only a
@@ -87,10 +88,20 @@ static uint32_t serialOf(NSString *name, CGRect r) {
   for (const char *p = [NSString stringWithFormat:@"%@|%@", name, keyOf(r)].UTF8String; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
   return h ? h : 1;
 }
+static NSString *serialKey(Monitor *m) { return [NSString stringWithFormat:@"%u", serialOf(m.name, m.rect)]; }
+
+// the Mac's own screen: the built-in one, else whichever has the menu bar
+static CGDirectDisplayID laptopDisplay(void) {
+  CGDirectDisplayID ids[16];
+  uint32_t n = 0;
+  CGGetActiveDisplayList(16, ids, &n);
+  for (uint32_t i = 0; i < n; i++) if (CGDisplayIsBuiltin(ids[i])) return ids[i];
+  return CGMainDisplayID();
+}
 
 // a monitor's interface size: its saved choice if it is still one the panel offers
 static double uiOf(Monitor *m) {
-  NSString *k = [NSString stringWithFormat:@"%u", serialOf(m.name, m.rect)];
+  NSString *k = serialKey(m);
   int ui = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiKey][k] intValue];
   for (size_t i = 0; i < sizeof kUiChoices / sizeof *kUiChoices; i++)
     if (ui == kUiChoices[i]) return ui;
@@ -113,6 +124,7 @@ static double uiOf(Monitor *m) {
   dispatch_queue_t ctlOut;     // control writes, in order
   dispatch_source_t grace;
   bool screenOk, inputOk;
+  CGDirectDisplayID dockOn;  // the display the Dock is held to, 0 if none
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -122,7 +134,7 @@ static double uiOf(Monitor *m) {
   ctlOut = dispatch_queue_create("control-out", DISPATCH_QUEUE_SERIAL);
   pcIp = [[NSUserDefaults standardUserDefaults] stringForKey:kPcAddressKey];
   key = pairingKey();
-  [[NSUserDefaults standardUserDefaults] registerDefaults:@{kEdgeKey : @(EdgeTop)}];
+  [[NSUserDefaults standardUserDefaults] registerDefaults:@{kEdgeKey : @(EdgeTop), kDockKey : @"laptop"}];
 
   item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
   item.button.image = [NSImage imageWithSystemSymbolName:@"display.2" accessibilityDescription:@"PC screens"];
@@ -148,6 +160,11 @@ static double uiOf(Monitor *m) {
     App *me = ws;
     if (me) arrangeScreens(me->on.allValues, (Edge)e);
   };
+  panel.dock = [[NSUserDefaults standardUserDefaults] stringForKey:kDockKey];
+  panel.onDock = ^(NSString *d) {
+    [[NSUserDefaults standardUserDefaults] setObject:d forKey:kDockKey];
+    [ws applyDock];
+  };
   popover = [NSPopover new];
   popover.behavior = NSPopoverBehaviorTransient;
   popover.contentViewController = panel;
@@ -157,6 +174,7 @@ static double uiOf(Monitor *m) {
   screenOk = CGPreflightScreenCaptureAccess();
   if (!screenOk) CGRequestScreenCaptureAccess();
   inputOk = inputInit();
+  [self applyDock];
   if (!inputOk) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
 
   if (![[NSUserDefaults standardUserDefaults] boolForKey:@"loginItemSet"]) {
@@ -212,6 +230,7 @@ static double uiOf(Monitor *m) {
   for (Monitor *m in monitors) {
     m.on = on[keyOf(m.rect)] != nil;
     m.ui = uiOf(m);
+    m.serial = serialKey(m);
   }
   NSMutableArray *missing = [NSMutableArray array];
   if (!screenOk) [missing addObject:@{@"title" : @"Allow Screen Recording, then reopen…", @"pane" : @"Privacy_ScreenCapture"}];
@@ -290,7 +309,7 @@ static double uiOf(Monitor *m) {
 // remembered per monitor; a screen that is on changes size in place
 - (void)setUi:(double)ui of:(Monitor *)m {
   NSMutableDictionary *all = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiKey] mutableCopy] ?: [NSMutableDictionary dictionary];
-  all[[NSString stringWithFormat:@"%u", serialOf(m.name, m.rect)]] = @(ui);
+  all[serialKey(m)] = @(ui);
   [[NSUserDefaults standardUserDefaults] setObject:all forKey:kUiKey];
   Screen *s = on[keyOf(m.rect)];
   if (s) {
@@ -322,6 +341,33 @@ static double uiOf(Monitor *m) {
 - (void)arrangeSoon {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     arrangeScreens(self->on.allValues, (Edge)[[NSUserDefaults standardUserDefaults] integerForKey:kEdgeKey]);
+    [self applyDock];  // the monitor it is kept on may have come or gone
+  });
+}
+
+// Holds the Dock to the chosen display; when that changes, moves it there.
+// A chosen monitor that is off holds it on the laptop meanwhile.
+- (void)applyDock {
+  NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:kDockKey];
+  CGDirectDisplayID d = 0;
+  if (![want isEqual:@"any"]) {
+    for (Monitor *m in monitors)
+      if ([serialKey(m) isEqual:want]) d = on[keyOf(m.rect)].display;
+    if (!d) d = laptopDisplay();
+  }
+  inputSetDock(d);
+  if (d == dockOn) return;
+  dockOn = d;
+  if (!d) return;
+  // a screen just turned on may still be settling into place
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+    if (self->dockOn != d || inputDockDisplay() == d) return;
+    printf("dock: moving it to display %u\n", d);
+    inputMoveDock(d);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      CGDirectDisplayID now = inputDockDisplay();
+      printf("dock: %s (on display %u)\n", now == d ? "moved" : "did not move", now);
+    });
   });
 }
 

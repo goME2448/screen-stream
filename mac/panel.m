@@ -232,9 +232,10 @@ static NSStackView *row(NSArray<NSView *> *views) {
 }
 
 @implementation Panel {
-  NSStackView *stack, *missingRows, *setup, *actions, *edgeRow, *pcSetup;
+  NSStackView *stack, *missingRows, *setup, *actions, *edgeRow, *dockRow, *pcSetup;
   NSTextField *command;
   NSSegmentedControl *edgeControl;
+  NSPopUpButton *dockMenu;
   NSTextField *status, *count, *address, *addressHint;
   MonitorsView *diagram;
   NSButton *all, *login;
@@ -304,6 +305,15 @@ static NSStackView *row(NSArray<NSView *> *views) {
   edgeControl.selectedSegment = _edge;
   edgeRow = row(@[ edgeLabel, edgeControl ]);
 
+  NSTextField *dockLabel = label(@"Dock stays on", smallFont(), [NSColor secondaryLabelColor]);
+  [dockLabel setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+  dockMenu = [NSPopUpButton new];
+  dockMenu.controlSize = NSControlSizeSmall;
+  dockMenu.font = smallFont();
+  dockMenu.target = self;
+  dockMenu.action = @selector(dockPicked:);
+  dockRow = row(@[ dockLabel, dockMenu ]);
+
   NSBox *rule = [NSBox new];
   rule.boxType = NSBoxSeparator;
 
@@ -317,13 +327,13 @@ static NSStackView *row(NSArray<NSView *> *views) {
   quit.bezelStyle = NSBezelStyleInline;
   NSStackView *foot = row(@[ login, quit ]);
 
-  stack = [NSStackView stackViewWithViews:@[ head, missingRows, setup, pcSetup, diagram, actions, edgeRow, rule, foot ]];
+  stack = [NSStackView stackViewWithViews:@[ head, missingRows, setup, pcSetup, diagram, actions, edgeRow, dockRow, rule, foot ]];
   stack.orientation = NSUserInterfaceLayoutOrientationVertical;
   stack.alignment = NSLayoutAttributeLeading;
   stack.spacing = 12;
   stack.edgeInsets = NSEdgeInsetsMake(14, kInset, 12, kInset);
   [stack setCustomSpacing:8 afterView:rule];
-  for (NSView *v in @[ head, missingRows, setup, pcSetup, diagram, actions, edgeRow, rule, foot ])
+  for (NSView *v in @[ head, missingRows, setup, pcSetup, diagram, actions, edgeRow, dockRow, rule, foot ])
     [v.widthAnchor constraintEqualToConstant:kWidth - 2 * kInset].active = YES;
   self.view = stack;
 }
@@ -335,9 +345,10 @@ static NSStackView *row(NSArray<NSView *> *views) {
   pcSetup.hidden = !_pcCommand;
   command.stringValue = _pcCommand ?: @"";
   // nothing to draw yet: the setup steps are the whole panel
-  diagram.hidden = actions.hidden = edgeRow.hidden = askAddress || (_pcCommand && !m.count);
+  diagram.hidden = actions.hidden = edgeRow.hidden = dockRow.hidden = askAddress || (_pcCommand && !m.count);
   if (askAddress && !addressHint.stringValue.length) [self hint:NO];
   monitors = m;
+  [self fillDockMenu];
   status.stringValue = s;
   diagram.monitors = m;
   diagram.enabled = enabled;
@@ -385,6 +396,31 @@ static NSStackView *row(NSArray<NSView *> *views) {
   if (_onEdge) _onEdge(_edge);
 }
 
+// The laptop, each PC monitor (one that is off holds the Dock on the laptop
+// until it is turned on), and macOS's own follow-the-pointer.
+- (void)fillDockMenu {
+  [dockMenu removeAllItems];
+  NSMutableArray *items = [NSMutableArray arrayWithObject:@[ @"Laptop", @"laptop" ]];
+  for (Monitor *x in monitors) if (x.serial) [items addObject:@[ x.name ?: @"Monitor", x.serial ]];
+  [items addObject:@[ @"Any screen", @"any" ]];
+  for (NSArray *it in items) {
+    [dockMenu addItemWithTitle:it[0]];
+    dockMenu.lastItem.representedObject = it[1];
+    if ([it[1] isEqual:_dock]) [dockMenu selectItem:dockMenu.lastItem];
+  }
+  if (!dockMenu.selectedItem.representedObject || ![dockMenu.selectedItem.representedObject isEqual:_dock]) [dockMenu selectItemAtIndex:0];
+}
+
+- (void)setDock:(NSString *)d {
+  _dock = [d copy];
+  [self fillDockMenu];  // nil before the view loads; showMonitors fills it
+}
+
+- (void)dockPicked:(NSPopUpButton *)b {
+  _dock = b.selectedItem.representedObject;
+  if (_onDock) _onDock(_dock);
+}
+
 - (void)copyCommand:(id)sender {
   [NSPasteboard.generalPasteboard clearContents];
   [NSPasteboard.generalPasteboard setString:_pcCommand ?: @"" forType:NSPasteboardTypeString];
@@ -414,6 +450,7 @@ static Monitor *mon(int x, int y, int w, int h, NSString *name, BOOL on) {
   m.name = name;
   m.on = on;
   m.ui = 125;
+  m.serial = name;
   return m;
 }
 
