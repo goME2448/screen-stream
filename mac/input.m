@@ -10,14 +10,13 @@
 // Modifiers follow the PHYSICAL layout of a Mac keyboard: the key beside the
 // space bar (Alt on a PC) is Command, the next one out (Windows) is Option.
 //
-// Hand-off: macOS has one pointer and one keyboard focus, so the PC and the
-// Mac's own trackpad/keyboard take turns, like Universal Control. Each side
-// keeps its own pointer position and focused window: PC input takes the
-// pointer to the virtual screen and refocuses the window the PC last used;
-// touching the trackpad or typing on the Mac puts the pointer back exactly
-// where the Mac left it and refocuses the Mac's window. The first keystroke
-// after a switch waits ~80 ms so it lands in the right window. Our own events
-// carry a tag (kMagic) so the event tap can tell them from real hardware.
+// Hand-off: macOS has one pointer, so the PC's mouse and the Mac's own
+// trackpad take turns with it, each keeping its own spot: moving the PC's
+// mouse takes the pointer to the virtual screen, touching the trackpad puts it
+// back exactly where the Mac left it. The keyboards never take turns: both
+// type into whatever window was last clicked, by either pointer, and typing
+// never moves the pointer (JT, 12/12). Our own events carry a tag (kMagic) so
+// the event tap can tell them from real hardware.
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -45,12 +44,8 @@ static dispatch_queue_t gInQ;  // one serial queue: events post in order
 static const int64_t kMagic = 0x53537472;  // "SStr", stamped on every event we post
 enum { OWNER_MAC = 0, OWNER_PC = 1 };
 static atomic_int gOwner = OWNER_MAC;
-static atomic_int gMacHeld = 0;       // Mac keystrokes waiting in gInQ during a switch back
-static CGPoint gMacPos;               // where the Mac's pointer was when the PC took over
-static pid_t gMacPid, gPcPid;         // focused app per side
-static AXUIElementRef gMacWin, gPcWin;  // focused window per side
+static CGPoint gMacPos;  // where the Mac's pointer was when the PC took over
 static CFMachPortRef gTap;
-static const useconds_t kSwitchSettle = 80000;
 
 // Windows set-1 scan code -> Mac virtual key code, -1 if unmapped
 static int macKey(uint16_t sc, bool ext) {
@@ -102,33 +97,8 @@ static void post(CGEventRef e) {
   CFRelease(e);
 }
 
-static void rememberFocus(pid_t *pid, AXUIElementRef *win) {
-  AXUIElementRef sys = AXUIElementCreateSystemWide();
-  AXUIElementSetMessagingTimeout(sys, 0.2);  // a hung app must not stall input
-  CFTypeRef app = NULL;
-  if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &app) == kAXErrorSuccess && app) {
-    AXUIElementGetPid((AXUIElementRef)app, pid);
-    if (*win) { CFRelease(*win); *win = NULL; }
-    CFTypeRef w = NULL;
-    if (AXUIElementCopyAttributeValue((AXUIElementRef)app, kAXFocusedWindowAttribute, &w) == kAXErrorSuccess) *win = (AXUIElementRef)w;
-    CFRelease(app);
-  }
-  CFRelease(sys);
-}
-
-static void restoreFocus(pid_t pid, AXUIElementRef win) {
-  if (pid <= 0) return;
-  AXUIElementRef app = AXUIElementCreateApplication(pid);
-  AXUIElementSetMessagingTimeout(app, 0.2);
-  AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
-  if (win) {
-    AXUIElementSetAttributeValue(win, kAXMainAttribute, kCFBooleanTrue);
-    AXUIElementPerformAction(win, kAXRaiseAction);
-  }
-  CFRelease(app);
-}
-
 static void releaseAll(void);
+static void releaseButtons(void);
 
 // both run on gInQ
 static void takeForPC(void) {
@@ -136,44 +106,26 @@ static void takeForPC(void) {
   CGEventRef here = CGEventCreate(NULL);
   gMacPos = CGEventGetLocation(here);
   CFRelease(here);
-  rememberFocus(&gMacPid, &gMacWin);
   atomic_store(&gOwner, OWNER_PC);
-  restoreFocus(gPcPid, gPcWin);
   printf("pointer -> PC\n");
 }
 
 static void giveBackToMac(void) {
   if (atomic_load(&gOwner) == OWNER_MAC) return;
-  releaseAll();
-  rememberFocus(&gPcPid, &gPcWin);
+  releaseButtons();  // keys stay down: the PC's keyboard is still in use
   atomic_store(&gOwner, OWNER_MAC);
   CGWarpMouseCursorPosition(gMacPos);
   CGAssociateMouseAndMouseCursorPosition(true);
-  restoreFocus(gMacPid, gMacWin);
   printf("pointer -> Mac\n");
 }
 
-// Real trackpad or keyboard input while the PC holds the pointer: hand it back.
-// Mouse events are dropped during the switch (they would move the pointer from
-// its spot on the virtual screen); keystrokes are held and replayed in order
-// once the Mac's window has focus again.
+// The real trackpad or mouse while the PC holds the pointer: hand it back. The
+// event itself is dropped (it would move the pointer from its spot on the
+// virtual screen). The Mac's keyboard isn't watched: it types where it is.
 static CGEventRef tapCB(CGEventTapProxy proxy, CGEventType t, CGEventRef e, void *ctx) {
   if (t == kCGEventTapDisabledByTimeout || t == kCGEventTapDisabledByUserInput) { CGEventTapEnable(gTap, true); return e; }
   if (CGEventGetIntegerValueField(e, kCGEventSourceUserData) == kMagic) return e;
-  bool isKey = t == kCGEventKeyDown || t == kCGEventKeyUp || t == kCGEventFlagsChanged;
-  if (isKey && (atomic_load(&gOwner) == OWNER_PC || atomic_load(&gMacHeld) > 0)) {
-    CGEventRef copy = CGEventCreateCopy(e);
-    atomic_fetch_add(&gMacHeld, 1);
-    dispatch_async(gInQ, ^{
-      if (atomic_load(&gOwner) == OWNER_PC) { giveBackToMac(); usleep(kSwitchSettle); }
-      CGEventSetIntegerValueField(copy, kCGEventSourceUserData, kMagic);
-      CGEventPost(kCGHIDEventTap, copy);
-      CFRelease(copy);
-      atomic_fetch_sub(&gMacHeld, 1);
-    });
-    return NULL;
-  }
-  if (!isKey && atomic_load(&gOwner) == OWNER_PC) {
+  if (atomic_load(&gOwner) == OWNER_PC) {
     dispatch_async(gInQ, ^{ giveBackToMac(); });
     return NULL;
   }
@@ -229,17 +181,19 @@ static void button(int b, bool down) {
   gBtn[b] = down;
 }
 
+static void releaseButtons(void) {
+  for (int b = 0; b < 3; b++) if (gBtn[b]) button(b, false);
+}
+
 static void releaseAll(void) {
   for (int k = 0; k < 128; k++) if (gKeyDown[k]) key(k, false, false);
-  for (int b = 0; b < 3; b++) if (gBtn[b]) button(b, false);
+  releaseButtons();
   gFlags = 0;
 }
 
 static void handle(InMsg m, Target tg) {
-  if (m.type >= 1 && m.type <= 4 && atomic_load(&gOwner) != OWNER_PC) {
-    takeForPC();
-    if (m.type == 4) usleep(kSwitchSettle);  // let the PC's window take focus first
-  }
+  // the PC's mouse takes the pointer; its keys just type, wherever focus is
+  if (m.type >= 1 && m.type <= 3 && atomic_load(&gOwner) != OWNER_PC) takeForPC();
   switch (m.type) {
     case 1: {
       if (!toGlobal(tg, m.x, m.y, &gPos)) break;
@@ -283,14 +237,13 @@ bool inputInit(void) {
                      CGEventMaskBit(kCGEventRightMouseUp) | CGEventMaskBit(kCGEventOtherMouseDown) |
                      CGEventMaskBit(kCGEventOtherMouseUp) | CGEventMaskBit(kCGEventLeftMouseDragged) |
                      CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged) |
-                     CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventKeyDown) |
-                     CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+                     CGEventMaskBit(kCGEventScrollWheel);
   gTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCB, NULL);
   if (gTap) {
     CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, gTap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
     CFRelease(src);
-    printf("input: hand-off on (trackpad and Mac keyboard take the pointer back)\n");
+    printf("input: hand-off on (the trackpad takes the pointer back)\n");
   } else {
     printf("input: NO hand-off (could not watch the Mac's own input)\n");
   }
